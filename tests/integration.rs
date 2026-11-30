@@ -47,7 +47,7 @@ fn test_deduplication() {
 }
 
 #[test]
-fn test_elf_parsing() {
+fn test_binary_parsing() {
     let output = Command::new(env!("CARGO_BIN_EXE_where"))
         .env("PATH", "/bin:/usr/bin")
         .arg("--json")
@@ -69,6 +69,9 @@ fn test_elf_parsing() {
     assert!(first_match.get("arch").is_some(), "arch should be populated");
     assert!(first_match.get("security").is_some(), "security should be populated");
     assert!(first_match.get("libs").is_some(), "libs should be populated");
+
+    let arch_str = first_match.get("arch").unwrap().as_str().unwrap();
+    assert!(!arch_str.starts_with("Not an"), "arch parsed should be valid: {}", arch_str);
 }
 
 #[test]

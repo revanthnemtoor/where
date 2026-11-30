@@ -1,8 +1,8 @@
 # where
 
-A fast replacement for the `which` and `where` commands on Linux.
+A fast replacement for the `which` and `where` commands on Linux and macOS.
 
-The `where` command helps you locate executables in your system's `PATH`. It provides features similar to the Windows `where` command, combined with Unix-specific enhancements like symlink resolution, permissions viewing, structural diagnostics, and structured JSON outputs.
+The `where` command helps you locate executables in your system's `PATH`. It provides features similar to the Windows `where` command, combined with Unix/macOS enhancements like symlink resolution, Mach-O and ELF inspection, permissions viewing, structural diagnostics, and structured JSON outputs.
 
 ## Features
 

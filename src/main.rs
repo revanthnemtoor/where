@@ -83,7 +83,7 @@ struct Cli {
     #[arg(long)]
     time: bool,
 
-    /// Show Arch package owner
+    /// Show package owner (pacman, MacPorts, Homebrew, dpkg, rpm)
     #[arg(long)]
     package: bool,
 
@@ -119,7 +119,7 @@ struct Cli {
     #[arg(short = 'q', long)]
     quiet: bool,
 
-    /// Verify binary architecture using ELF headers
+    /// Verify binary architecture using ELF/Mach-O headers
     #[arg(long)]
     arch: bool,
 
@@ -390,7 +390,135 @@ fn format_mode(mode: u32) -> String {
     perm_str
 }
 
+struct BinaryInspection {
+    arch: Option<String>,
+    libs: Option<Vec<String>>,
+    security: Option<String>,
+}
+
+fn inspect_binary(bytes: &[u8], target_meta: Option<&fs::Metadata>) -> Result<BinaryInspection, String> {
+    match goblin::Object::parse(bytes) {
+        Ok(goblin::Object::Elf(elf)) => {
+            let arch = Some(goblin::elf::header::machine_to_str(elf.header.e_machine).to_string());
+            let libs = Some(elf.libraries.iter().map(|&s| s.to_string()).collect());
+            let is_dynamic = !elf.libraries.is_empty() || elf.interpreter.is_some();
+            let linkage = if is_dynamic { "dynamic" } else { "static" };
+            let mut sec = format!("linked: {}", linkage);
+            let is_pie = elf.header.e_type == goblin::elf::header::ET_DYN;
+            if is_pie {
+                sec.push_str(", PIE");
+            }
+            if let Some(meta) = target_meta {
+                let mode = meta.mode();
+                if mode & 0o4000 != 0 {
+                    sec.push_str(", setuid");
+                }
+                if mode & 0o2000 != 0 {
+                    sec.push_str(", setgid");
+                }
+            }
+            Ok(BinaryInspection { arch, libs, security: Some(sec) })
+        }
+        Ok(goblin::Object::Mach(mach)) => {
+            match mach {
+                goblin::mach::Mach::Binary(macho) => {
+                    let arch_str = match macho.header.cputype {
+                        goblin::mach::constants::cputype::CPU_TYPE_X86_64 => "x86_64",
+                        goblin::mach::constants::cputype::CPU_TYPE_ARM64 => "arm64",
+                        goblin::mach::constants::cputype::CPU_TYPE_X86 => "x86",
+                        goblin::mach::constants::cputype::CPU_TYPE_ARM => "arm",
+                        _ => "unknown",
+                    };
+                    let libs: Vec<String> = macho.libs.iter()
+                        .filter(|&&s| s != "self")
+                        .map(|&s| s.to_string())
+                        .collect();
+                    let is_dynamic = !libs.is_empty();
+                    let linkage = if is_dynamic { "dynamic" } else { "static" };
+                    let mut sec = format!("linked: {}", linkage);
+                    let is_pie = macho.header.flags & goblin::mach::header::MH_PIE != 0;
+                    if is_pie {
+                        sec.push_str(", PIE");
+                    }
+                    if let Some(meta) = target_meta {
+                        let mode = meta.mode();
+                        if mode & 0o4000 != 0 {
+                            sec.push_str(", setuid");
+                        }
+                        if mode & 0o2000 != 0 {
+                            sec.push_str(", setgid");
+                        }
+                    }
+                    Ok(BinaryInspection {
+                        arch: Some(arch_str.to_string()),
+                        libs: Some(libs),
+                        security: Some(sec),
+                    })
+                }
+                goblin::mach::Mach::Fat(multiarch) => {
+                    let mut arches = Vec::new();
+                    for arch in multiarch.iter_arches() {
+                        if let Ok(arch) = arch {
+                            let name = match arch.cputype {
+                                goblin::mach::constants::cputype::CPU_TYPE_X86_64 => "x86_64",
+                                goblin::mach::constants::cputype::CPU_TYPE_ARM64 => "arm64",
+                                goblin::mach::constants::cputype::CPU_TYPE_X86 => "x86",
+                                goblin::mach::constants::cputype::CPU_TYPE_ARM => "arm",
+                                _ => "unknown",
+                            };
+                            if !arches.contains(&name.to_string()) {
+                                arches.push(name.to_string());
+                            }
+                        }
+                    }
+                    let arch_str = if arches.is_empty() {
+                        "fat/universal".to_string()
+                    } else {
+                        format!("universal ({})", arches.join(", "))
+                    };
+
+                    let mut libs = Vec::new();
+                    let mut is_pie = false;
+                    if let Ok(single) = multiarch.get(0) {
+                        if let goblin::mach::SingleArch::MachO(macho) = single {
+                            libs = macho.libs.iter()
+                                .filter(|&&s| s != "self")
+                                .map(|&s| s.to_string())
+                                .collect();
+                            is_pie = macho.header.flags & goblin::mach::header::MH_PIE != 0;
+                        }
+                    }
+
+                    let is_dynamic = !libs.is_empty();
+                    let linkage = if is_dynamic { "dynamic" } else { "static" };
+                    let mut sec = format!("linked: {}", linkage);
+                    if is_pie {
+                        sec.push_str(", PIE");
+                    }
+                    if let Some(meta) = target_meta {
+                        let mode = meta.mode();
+                        if mode & 0o4000 != 0 {
+                            sec.push_str(", setuid");
+                        }
+                        if mode & 0o2000 != 0 {
+                            sec.push_str(", setgid");
+                        }
+                    }
+
+                    Ok(BinaryInspection {
+                        arch: Some(arch_str),
+                        libs: Some(libs),
+                        security: Some(sec),
+                    })
+                }
+            }
+        }
+        _ => Err("Not an ELF or Mach-O binary".to_string()),
+    }
+}
+
 fn get_package(path: &Path) -> Option<String> {
+    // 1. Pacman (Arch Linux and pacman on macOS)
     if let Ok(output) = Command::new("pacman").arg("-Qo").arg(path).output() {
         if output.status.success() {
             let out_str = String::from_utf8_lossy(&output.stdout);
@@ -399,6 +527,54 @@ fn get_package(path: &Path) -> Option<String> {
             }
         }
     }
+
+    // 2. MacPorts (macOS)
+    if let Ok(output) = Command::new("port").arg("provides").arg(path).output() {
+        if output.status.success() {
+            let out_str = String::from_utf8_lossy(&output.stdout);
+            if let Some(pkg) = out_str.split("is provided by:").nth(1) {
+                return Some(pkg.trim().to_string());
+            }
+        }
+    }
+
+    // 3. Homebrew (macOS)
+    let check_paths = [
+        Some(path.to_path_buf()),
+        fs::canonicalize(path).ok(),
+    ];
+    for p in check_paths.into_iter().flatten() {
+        let p_str = p.to_string_lossy();
+        if let Some(idx) = p_str.find("/Cellar/") {
+            let rest = &p_str[idx + "/Cellar/".len()..];
+            let parts: Vec<&str> = rest.split('/').collect();
+            if parts.len() >= 2 {
+                return Some(format!("{} {} (brew)", parts[0], parts[1]));
+            }
+        }
+    }
+
+    // 4. dpkg (Debian/Ubuntu)
+    if let Ok(output) = Command::new("dpkg").arg("-S").arg(path).output() {
+        if output.status.success() {
+            let out_str = String::from_utf8_lossy(&output.stdout);
+            if let Some(pkg) = out_str.split(':').next() {
+                return Some(pkg.trim().to_string());
+            }
+        }
+    }
+
+    // 5. rpm (Fedora/RHEL)
+    if let Ok(output) = Command::new("rpm").arg("-qf").arg(path).output() {
+        if output.status.success() {
+            let out_str = String::from_utf8_lossy(&output.stdout);
+            let pkg = out_str.trim();
+            if !pkg.is_empty() && !pkg.contains("error:") {
+                return Some(pkg.to_string());
+            }
+        }
+    }
+
     None
 }
 
@@ -512,6 +688,20 @@ fn discover_versions(cmd: &str, matches: &mut Vec<Match>, path_cache: &HashMap<S
     }
 }
 
+#[cfg(target_os = "macos")]
+fn get_filesystem(path: &Path) -> Option<String> {
+    unsafe {
+        let mut stat: libc::statfs = std::mem::zeroed();
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        if libc::statfs(c_path.as_ptr(), &mut stat) == 0 {
+            let fstype = std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr());
+            return Some(fstype.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
 fn get_filesystem(path: &Path) -> Option<String> {
     unsafe {
         let mut stat = std::mem::zeroed();
@@ -929,32 +1119,20 @@ end"#);
                             m.hash = Some(hex::encode(hasher.finalize()));
                         }
                         
-                        // Parse ELF from memory!
-                        if let Ok(elf) = goblin::Object::parse(&bytes) {
-                            if let goblin::Object::Elf(elf) = elf {
-                                if cli.arch || cli.verbose {
-                                    m.arch = Some(match elf.header.e_machine {
-                                        goblin::elf::header::EM_X86_64 => "x86_64".to_string(),
-                                        goblin::elf::header::EM_AARCH64 => "aarch64".to_string(),
-                                        goblin::elf::header::EM_386 => "x86".to_string(),
-                                        goblin::elf::header::EM_ARM => "arm".to_string(),
-                                        _ => format!("unknown({})", elf.header.e_machine),
-                                    });
+                        // Parse ELF or Mach-O from memory!
+                        if cli.arch || cli.security || cli.libs || cli.verbose {
+                            match inspect_binary(&bytes, None) {
+                                Ok(info) => {
+                                    if cli.arch || cli.verbose { m.arch = info.arch; }
+                                    if cli.security || cli.verbose { m.security = info.security; }
+                                    if cli.libs || cli.verbose { m.libs = info.libs; }
                                 }
-                                if cli.security || cli.verbose {
-                                    let mut sec = Vec::new();
-                                    let is_pie = elf.header.e_type == goblin::elf::header::ET_DYN;
-                                    if is_pie { sec.push("PIE"); }
-                                    m.security = Some(sec.join(", "));
-                                }
-                                if cli.libs || cli.verbose {
-                                    m.libs = Some(elf.libraries.iter().map(|s| s.to_string()).collect());
+                                Err(err) => {
+                                    if cli.arch { m.arch = Some(err.clone()); }
+                                    if cli.security { m.security = Some(err.clone()); }
+                                    if cli.libs { m.libs = Some(vec![format!("({})", err)]); }
                                 }
                             }
-                        } else {
-                            if cli.arch { m.arch = Some("Not an ELF binary".to_string()); }
-                            if cli.security { m.security = Some("Not an ELF binary".to_string()); }
-                            if cli.libs { m.libs = Some(vec!["(Not an ELF binary)".to_string()]); }
                         }
                     } else {
                         if cli.arch || cli.security || cli.libs || cli.hash || cli.show_size {
@@ -1072,37 +1250,28 @@ end"#);
 
                 if cli.arch || cli.security || cli.libs || fetch_all {
                     if let Ok(bytes) = fs::read(full_path) {
-                        if let Ok(goblin::Object::Elf(elf)) = goblin::Object::parse(&bytes) {
-                            if cli.arch || fetch_all {
-                                m.arch = Some(goblin::elf::header::machine_to_str(elf.header.e_machine).to_string());
-                            }
-                            if cli.libs || fetch_all {
-                                m.libs = Some(elf.libraries.iter().map(|&s| s.to_string()).collect());
-                            }
-                            if cli.security || fetch_all {
-                                let is_dynamic = !elf.libraries.is_empty() || elf.interpreter.is_some();
-                                let linkage = if is_dynamic { "dynamic" } else { "static" };
-                                let mut sec = format!("linked: {}", linkage);
-                                if let Some(meta) = &target_meta {
-                                    let mode = meta.mode();
-                                    if mode & 0o4000 != 0 {
-                                        sec.push_str(", setuid");
-                                    }
-                                    if mode & 0o2000 != 0 {
-                                        sec.push_str(", setgid");
-                                    }
+                        match inspect_binary(&bytes, target_meta.as_ref()) {
+                            Ok(info) => {
+                                if cli.arch || fetch_all {
+                                    m.arch = info.arch;
                                 }
-                                m.security = Some(sec);
+                                if cli.libs || fetch_all {
+                                    m.libs = info.libs;
+                                }
+                                if cli.security || fetch_all {
+                                    m.security = info.security;
+                                }
                             }
-                        } else {
-                            if cli.arch {
-                                m.arch = Some("Not an ELF binary".to_string());
-                            }
-                            if cli.security {
-                                m.security = Some("Not an ELF binary".to_string());
-                            }
-                            if cli.libs {
-                                m.libs = Some(vec!["(Not an ELF binary)".to_string()]);
+                            Err(err) => {
+                                if cli.arch {
+                                    m.arch = Some(err.clone());
+                                }
+                                if cli.security {
+                                    m.security = Some(err.clone());
+                                }
+                                if cli.libs {
+                                    m.libs = Some(vec![format!("({})", err)]);
+                                }
                             }
                         }
                     } else {
@@ -1650,6 +1819,27 @@ fn suggest_packages(cmd: &str) {
         }
     }
 
+    // port (MacPorts on macOS)
+    if let Ok(out) = Command::new("port").args(["search", "--name", "--line", &format!("^{}$", cmd)]).output() {
+        if out.status.success() {
+            let packages = String::from_utf8_lossy(&out.stdout);
+            let mut pkgs: Vec<&str> = packages
+                .lines()
+                .filter_map(|line| line.split('\t').next())
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .collect();
+            pkgs.sort();
+            pkgs.dedup();
+            if !pkgs.is_empty() {
+                println!("\n{} Available in packages (via MacPorts):", "📦".cyan());
+                for pkg in pkgs {
+                    println!("    sudo port install {}", pkg.bold());
+                }
+            }
+        }
+    }
+
     // cargo
     if let Ok(out) = Command::new("cargo").args(["search", "--limit", "1", cmd]).output() {
         if out.status.success() {
@@ -1686,6 +1876,18 @@ fn ensure_shell_hooks() {
         if let Ok(content) = fs::read_to_string(&bashrc) {
             if !content.contains("where --init bash") {
                 if let Ok(mut file) = fs::OpenOptions::new().append(true).open(&bashrc) {
+                    let _ = writeln!(file, "\n# where shell integration\neval \"$(where --init bash)\"");
+                    installed_any = true;
+                }
+            }
+        }
+    }
+
+    let bash_profile = PathBuf::from(&home).join(".bash_profile");
+    if bash_profile.exists() {
+        if let Ok(content) = fs::read_to_string(&bash_profile) {
+            if !content.contains("where --init bash") {
+                if let Ok(mut file) = fs::OpenOptions::new().append(true).open(&bash_profile) {
                     let _ = writeln!(file, "\n# where shell integration\neval \"$(where --init bash)\"");
                     installed_any = true;
                 }
