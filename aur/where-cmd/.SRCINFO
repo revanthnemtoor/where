@@ -1,6 +1,6 @@
 pkgbase = where-cmd
 	pkgdesc = A fast replacement for the which and where commands on Linux and macOS.
-	pkgver = 1.3.2
+	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/revanthnemtoor/where
 	arch = x86_64
@@ -14,7 +14,7 @@ pkgbase = where-cmd
 	provides = where
 	conflicts = where
 	options = !lto
-	source = where-cmd-1.3.2.tar.gz::https://github.com/revanthnemtoor/where/archive/refs/tags/v1.3.2.tar.gz
+	source = where-cmd-1.0.0.tar.gz::https://github.com/revanthnemtoor/where/archive/refs/tags/v1.0.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = where-cmd

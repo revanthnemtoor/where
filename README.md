@@ -17,19 +17,21 @@ The `where` command helps you locate executables in your system's `PATH`. It pro
 
 ### From crates.io
 ```bash
-cargo install where-cmd
+cargo install where_cmd
 ```
 *(The binary is installed as `where`)*
 
-### From Arch User Repository (AUR)
-If you are on Arch Linux, you can install `where` from the AUR using your favorite helper:
-```bash
-# Stable release
-yay -S where-cmd
+### Prebuilt Binaries & Arch / Pacman Packages
+Download the latest release (`v1.0.0`) from [GitHub Releases](https://github.com/revanthnemtoor/where/releases/latest):
 
-# Or the latest git version
-yay -S where-git
-```
+- **Arch Linux (`x86_64` / `aarch64`):**
+  ```bash
+  sudo pacman -U where-1.0.0-1-x86_64.pkg.tar.zst
+  ```
+- **macOS (`Pacman_Arch_Porting`):**
+  ```bash
+  pacman -S where
+  ```
 
 ### From Source
 To build and install the command from source, you must have [Rust and Cargo](https://rustup.rs/) installed.
