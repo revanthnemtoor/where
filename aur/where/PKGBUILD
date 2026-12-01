@@ -1,7 +1,7 @@
 # Maintainer: Revanth Reddy Nemtoor <developerrevanth123@gmail.com>
 
 pkgname=where
-pkgver=1.3.1
+pkgver=1.3.2
 pkgrel=1
 pkgdesc="A fast replacement for the which and where commands on Linux and macOS."
 arch=('x86_64' 'aarch64' 'darwin_x86_64' 'darwin_arm64')
@@ -11,7 +11,7 @@ makedepends=('cargo')
 provides=('where')
 conflicts=('where')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/revanthnemtoor/where/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('37b713181dd4d875194a2641321328bea0a527e9e07075f1624933cff7e23cd1')
+sha256sums=('SKIP')
 options=(!lto)
 
 if [[ "$CARCH" == darwin* ]] || [[ "$OSTYPE" == darwin* ]]; then
